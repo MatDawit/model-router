@@ -31,6 +31,38 @@ def _on_test(test, p_test, tau_small, tau_mid):
     return evaluate_routing(test, tier)
 
 
+def guarantee_table(cal, test, p_cal, p_test, epsilons, alpha):
+    """Pick cutoffs on CAL two ways (naive, certified), then replay each once on TEST.
+
+    `p_cal` / `p_test` map "small_fails" / "mid_fails" to predicted failure probabilities,
+    so any router (LightGBM, fine-tuned encoder, ...) can be scored with the same exam.
+    """
+    curve = sweep_grid(cal, p_cal["small_fails"], p_cal["mid_fails"], TAUS, TAUS)
+    rows = []
+    for eps in epsilons:
+        naive = best_under_budget(curve, eps)
+        res = _on_test(test, p_test, naive["tau_small"], naive["tau_mid"])
+        rows.append(
+            {"method": "naive", "epsilon": eps, "tau_small": naive["tau_small"], "tau_mid": naive["tau_mid"],
+             "cal_savings": naive["savings"], "test_savings": res["savings"],
+             "test_quality_drop": res["quality_drop"], "within_budget": res["quality_drop"] <= eps}
+        )
+
+        pick = certify_and_pick(cal, p_cal["small_fails"], p_cal["mid_fails"], TAUS, TAUS,
+                                epsilon=eps, alpha=alpha)
+        if pick is None:  # nothing could be guaranteed: fall back to always-frontier (zero savings)
+            rows.append({"method": "certified", "epsilon": eps, "tau_small": np.nan, "tau_mid": np.nan,
+                         "cal_savings": 0.0, "test_savings": 0.0, "test_quality_drop": 0.0, "within_budget": True})
+        else:
+            res = _on_test(test, p_test, pick["tau_small"], pick["tau_mid"])
+            rows.append(
+                {"method": "certified", "epsilon": eps, "tau_small": pick["tau_small"], "tau_mid": pick["tau_mid"],
+                 "cal_savings": pick["savings"], "test_savings": res["savings"],
+                 "test_quality_drop": res["quality_drop"], "within_budget": res["quality_drop"] <= eps}
+            )
+    return pd.DataFrame(rows)
+
+
 def _print_ladder_summary(cal, p_cal, eps, alpha):
     """Show where the climb stopped and whether it left safe rungs unused."""
     rows = pd.DataFrame(ladder_report(cal, p_cal["small_fails"], p_cal["mid_fails"], TAUS, TAUS,
@@ -81,31 +113,7 @@ def main():
         p_test[target] = model.predict_proba(x["test"])
 
     # 3. For each allowed quality drop, pick cutoffs on CAL both ways and check on TEST.
-    curve = sweep_grid(cal, p_cal["small_fails"], p_cal["mid_fails"], TAUS, TAUS)
-    rows = []
-    for eps in args.epsilons:
-        naive = best_under_budget(curve, eps)
-        res = _on_test(test, p_test, naive["tau_small"], naive["tau_mid"])
-        rows.append(
-            {"method": "naive", "epsilon": eps, "tau_small": naive["tau_small"], "tau_mid": naive["tau_mid"],
-             "cal_savings": naive["savings"], "test_savings": res["savings"],
-             "test_quality_drop": res["quality_drop"], "within_budget": res["quality_drop"] <= eps}
-        )
-
-        pick = certify_and_pick(cal, p_cal["small_fails"], p_cal["mid_fails"], TAUS, TAUS,
-                                epsilon=eps, alpha=args.alpha)
-        if pick is None:  # nothing could be guaranteed: fall back to always-frontier (zero savings)
-            rows.append({"method": "certified", "epsilon": eps, "tau_small": np.nan, "tau_mid": np.nan,
-                         "cal_savings": 0.0, "test_savings": 0.0, "test_quality_drop": 0.0, "within_budget": True})
-        else:
-            res = _on_test(test, p_test, pick["tau_small"], pick["tau_mid"])
-            rows.append(
-                {"method": "certified", "epsilon": eps, "tau_small": pick["tau_small"], "tau_mid": pick["tau_mid"],
-                 "cal_savings": pick["savings"], "test_savings": res["savings"],
-                 "test_quality_drop": res["quality_drop"], "within_budget": res["quality_drop"] <= eps}
-            )
-
-    table = pd.DataFrame(rows)
+    table = guarantee_table(cal, test, p_cal, p_test, args.epsilons, args.alpha)
     print(f"\n== Cutoffs chosen on CAL, checked once on TEST (confidence {1 - args.alpha:.0%}) ==")
     print(table.round(4).to_string(index=False))
     print("\nReading guide: 'within_budget' = the test quality drop stayed at or under epsilon.")
