@@ -39,13 +39,15 @@ def summarize(results):
     }
 
 
-def run_one_seed(labelled, dense, encoder, seed, epsilons, alpha):
-    """Train and grade both routers on the split defined by `seed`."""
+def train_both(labelled, dense, encoder, seed):
+    """Split with `seed`, train both routers on the train pile, predict cal and test.
+
+    Returns (cal, test, preds) where preds[router] = (p_cal, p_test) dicts keyed by target.
+    """
     import torch
 
     from benchmarks.data_loaders.splits import add_split_column
-    from benchmarks.metrics import per_group_auc, weighted_mean_auc
-    from benchmarks.run_guarantee import TARGETS, guarantee_table
+    from benchmarks.run_guarantee import TARGETS
     from core.router.features.hybrid import HybridFeatures
     from core.router.models.finetuned import FineTunedRouter
     from core.router.models.lgbm import LGBMRouter
@@ -71,7 +73,15 @@ def run_one_seed(labelled, dense, encoder, seed, epsilons, alpha):
                           {t: test_arr[:, j] for j, t in enumerate(TARGETS)})
     del tuned
     torch.cuda.empty_cache()
+    return cal, test, preds
 
+
+def run_one_seed(labelled, dense, encoder, seed, epsilons, alpha):
+    """Train and grade both routers on the split defined by `seed`."""
+    from benchmarks.metrics import per_group_auc, weighted_mean_auc
+    from benchmarks.run_guarantee import TARGETS, guarantee_table
+
+    cal, test, preds = train_both(labelled, dense, encoder, seed)
     tables = []
     for router, (p_cal, p_test) in preds.items():
         table = guarantee_table(cal, test, p_cal, p_test, epsilons, alpha)
