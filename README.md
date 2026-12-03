@@ -65,11 +65,30 @@ At epsilon 0.05 the routers move cheaper-than-average questions (cost ratio 0.59
 | naive | 2 of 19 | 11 of 19 |
 | certified | 0 of 19 | 3 of 19 (hellaswag, arc-challenge, mbpp) |
 
+### Tried: price-aware ranking (did not help)
+
+Idea: move first the questions that save the most money per unit of risk (predicted failure chance divided by estimated saving, with the saving estimated from prompt length). One split (seed 1, certified, test): at epsilon 0.05 the fine-tuned router saved 22.6% and LightGBM 21.1%, against 29.3% for random mixing on the same split, and fine-tuned at epsilon 0.02 fell from 14.8% to 13.2%. The bar I set beforehand was not met, so it is not part of the router.
+
+### Novelty guard (helps, but not steadily)
+
+For each question, find its 10 nearest training questions. If it is unusually far from them, send it to GPT-4. The "unusually far" cutoff is set from training questions only. On the 19 held-out subjects (LightGBM, epsilon 0.02, certified, one split):
+
+| | no guard | guard flags 5% | guard flags 1% |
+| :--- | :--- | :--- | :--- |
+| Unseen subjects over budget (of 19) | 3 | 1 | 0 |
+| Seen-subject savings | 10.8% | 9.9% | 10.3% |
+| Unseen-subject savings | 8.2% | 2.4% | 2.8% |
+
+- The 1% share was chosen by a rule fixed before running, using half the subjects, and graded on the other half (0 of 9 over budget, against 1 with no guard).
+- **It is not steady.** Over all 19 subjects the number over budget at flag shares of 0, 1, 2, 5, 10 and 20% was 3, 0, 0, 1, 2 and 4.
+- Part of the improvement comes from different cutoffs being certified, not from flagging: arc-challenge passes at 1% with none of its questions flagged, and fails again at 10%.
+- It gives up most of the savings on unseen subjects, including ones where the cheap models did fine.
+
 ---
 
 ## Where it breaks (limits)
 
-- **The promise only holds for familiar data.** It assumes test questions look like calibration questions. On a subject the router never trained on, 3 of 19 certified runs went over budget.
+- **The promise only holds for familiar data.** It assumes test questions look like calibration questions. On a subject the router never trained on, 3 of 19 certified runs went over budget. A novelty guard cut that to 0 to 1 of 19, but not steadily across settings, and at a large cost in savings on unseen subjects.
 - **Random mixing wins at epsilon 0.05.** The routers' advantage is at tight budgets only.
 - **The fine-tuning gain is unexplained.** AUC did not improve, and the diagnostics were run on one split.
 - **Seeds are not independent.** The five splits reshuffle the same prompts, so "5 of 5" is weaker than five fresh datasets.
@@ -107,4 +126,4 @@ RouterBench is a pickle file, so load it only in a trusted sandbox such as Colab
 
 ## Not built yet
 
-A live gateway, a semantic cache, price-aware ranking, a novelty guard for unfamiliar questions, and a pilot on current models. These are future work, not claims.
+A live gateway and a semantic cache. A pilot on current (free) models is in progress and has no results yet. These are future work, not claims.
