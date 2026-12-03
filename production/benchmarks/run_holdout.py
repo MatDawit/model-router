@@ -17,6 +17,7 @@ import pandas as pd
 from benchmarks.certify import certify_and_pick
 from benchmarks.data_loaders.routerbench import load_routerbench, make_labels
 from benchmarks.data_loaders.splits import add_split_column
+from benchmarks.novelty import NoveltyGuard, send_flagged_to_frontier
 from benchmarks.pareto import best_under_budget, sweep_grid
 from benchmarks.run_guarantee import TARGETS, TAUS, _on_test
 from core.router.features.dense import embed, load_encoder
@@ -53,6 +54,8 @@ def main():
     parser.add_argument("--alpha", type=float, default=0.05, help="1 - confidence (0.05 = 95%%)")
     parser.add_argument("--min-rows", type=int, default=300, help="skip benchmarks smaller than this")
     parser.add_argument("--only", nargs="+", default=None, help="hold out just these eval_name values")
+    parser.add_argument("--flag-shares", type=float, nargs="+", default=[0.05],
+                        help="novelty-guard flag shares to try (the no-guard run is always included)")
     parser.add_argument("--out", default=None, help="optional CSV path for the results table")
     args = parser.parse_args()
 
@@ -77,22 +80,28 @@ def main():
             for k in p:
                 p[k][target] = model.predict_proba(x[k])
 
-        curve = sweep_grid(parts["cal"], p["cal"]["small_fails"], p["cal"]["mid_fails"], TAUS, TAUS)
-        for method in ("naive", "certified"):
-            cutoffs = _choose(method, parts["cal"], p["cal"], curve, args.epsilon, args.alpha)
-            if cutoffs is None:  # nothing guaranteed: always-frontier, zero savings and zero drop
-                id_res = ood_res = {"savings": 0.0, "quality_drop": 0.0}
-                cutoffs = (np.nan, np.nan)
-            else:
-                id_res = _on_test(parts["id_test"], p["id_test"], *cutoffs)
-                ood_res = _on_test(parts["ood"], p["ood"], *cutoffs)
-            rows.append(
-                {"held_out": name, "n_ood": len(parts["ood"]), "method": method,
-                 "tau_small": cutoffs[0], "tau_mid": cutoffs[1],
-                 "id_savings": id_res["savings"], "id_drop": id_res["quality_drop"],
-                 "ood_savings": ood_res["savings"], "ood_drop": ood_res["quality_drop"],
-                 "ood_within_budget": ood_res["quality_drop"] <= args.epsilon}
-            )
+        guard = NoveltyGuard().fit(dense[parts["train"].index])
+        for share in [0.0] + list(args.flag_shares):  # 0.0 = guard off
+            flagged = {k: guard.flag(dense[parts[k].index], share) if share else np.zeros(len(parts[k]), bool)
+                       for k in ("cal", "id_test", "ood")}
+            pg = {k: send_flagged_to_frontier(p[k], flagged[k]) for k in p}
+            curve = sweep_grid(parts["cal"], pg["cal"]["small_fails"], pg["cal"]["mid_fails"], TAUS, TAUS)
+            for method in ("naive", "certified"):
+                cutoffs = _choose(method, parts["cal"], pg["cal"], curve, args.epsilon, args.alpha)
+                if cutoffs is None:  # nothing guaranteed: always-frontier, zero savings and zero drop
+                    id_res = ood_res = {"savings": 0.0, "quality_drop": 0.0}
+                    cutoffs = (np.nan, np.nan)
+                else:
+                    id_res = _on_test(parts["id_test"], pg["id_test"], *cutoffs)
+                    ood_res = _on_test(parts["ood"], pg["ood"], *cutoffs)
+                rows.append(
+                    {"held_out": name, "flag_share": share, "ood_flagged": float(flagged["ood"].mean()),
+                     "id_flagged": float(flagged["id_test"].mean()), "n_ood": len(parts["ood"]), "method": method,
+                     "tau_small": cutoffs[0], "tau_mid": cutoffs[1],
+                     "id_savings": id_res["savings"], "id_drop": id_res["quality_drop"],
+                     "ood_savings": ood_res["savings"], "ood_drop": ood_res["quality_drop"],
+                     "ood_within_budget": ood_res["quality_drop"] <= args.epsilon}
+                )
 
     table = pd.DataFrame(rows)
     print(f"\n== Held-out benchmark test (epsilon={args.epsilon}, confidence {1 - args.alpha:.0%}) ==")
