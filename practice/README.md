@@ -1,22 +1,19 @@
-# Model-Router: Practice Prototype & Proof of Concept (Phase 1)
+# Model-Router: Practice Prototype (Phase 1)
 
-> **Context for Readers & Reviewers:**  
-> This directory contains the **initial educational prototype and proof-of-concept** for Model-Router. Before building the production-grade multi-tier gateway on real model outputs, we created this prototype to hands-on validate core ML and systems engineering hypotheses in a controlled, local environment.
+This folder is my first, small version of Model-Router. Before working with real model outputs, I built it to learn the pieces and test my ideas on my own laptop.
+
+**The results here come from synthetic (made-up) data. They show that the pieces work, not how well they would do in the real world.** The real-data results are in the [main README](../README.md).
 
 ---
 
-## 1. Why Was This Practice Prototype Created?
+## 1. Why I Built It
 
-When designing a cost-aware LLM router and gateway, there were four core engineering questions we needed to empirically answer before scaling:
+I had four questions:
 
-1. **Is Semantic Cache Poisoning a Real Vulnerability?**  
-   Most tutorials use a naive cosine similarity cache. We needed to test whether contradictory prompts (*"Delete production database"* vs *"Do NOT delete production database"*) fool bi-encoders.
-2. **How Do We Build Deterministic Evaluation Without Label Noise?**  
-   We explored how to simulate and grade model failures using explicit structural constraints (nested schemas, concurrency locks, arithmetic drift) rather than stochastic coin flips.
-3. **Can We Achieve Calibrated Routing Within a 10ms Latency Budget?**  
-   We engineered a 396-dimensional hybrid feature extractor (384 dense semantic + 12 structural complexity signals) paired with an $L_2$-regularized Logistic Regression model wrapped in **Platt Scaling** to ensure predicted risk matches true empirical failure rates.
-4. **How Does an OpenAI-Compatible Speculative Cascade Operate?**  
-   We implemented an end-to-end FastAPI proxy (`/v1/chat/completions`) that can speculate with cheap models on borderline queries, validate with Pydantic in $<2\text{ ms}$, and fallback seamlessly.
+1. **Can a semantic cache return the wrong answer?** A *semantic cache* reuses an old answer when a new question looks similar. *Cache poisoning* is when two questions look alike but mean opposite things (*"Delete production database"* vs *"Do NOT delete production database"*).
+2. **How can I grade models without noisy labels?** I used fixed rules for when a model fails (nested schemas, concurrency locks, arithmetic drift) instead of random chance.
+3. **Can a router be fast and well calibrated?** *Calibrated* means that when it says "30% risk", it fails about 30% of the time. My target was under 10ms per decision, using 396 features (384 from a text embedding plus 12 about structure) and Logistic Regression with *Platt Scaling* (a calibration step).
+4. **How does a speculative cascade work?** A *cascade* tries the cheap model first on borderline questions, checks the answer, and falls back to the expensive model if the check fails. I built it into a FastAPI proxy (`/v1/chat/completions`), with a Pydantic check aimed at under 2ms.
 
 ---
 
@@ -52,27 +49,29 @@ flowchart TD
 
 ---
 
-## 3. What Was Discovered in the Prototype Labs?
+## 3. What I Found in the Labs
 
-### Lab 1: Exposing Semantic Cache Poisoning (`notebooks/01_cache_poisoning_exp.ipynb`)
-- **Finding:** Contradictory prompt pairs scored **`0.930` to `0.998`** cosine similarity on standard Bi-Encoders (`all-MiniLM-L6-v2`).
-- **Result:** Single-stage semantic caches suffered an **`83.3%` Cache Poisoning Rate** at standard thresholds ($\tau = 0.85$).
-- **Conclusion:** Single-stage vector caching is fundamentally broken for mission-critical prompts; a two-stage verifier is required.
+### Lab 1: Cache poisoning (`notebooks/01_cache_poisoning_exp.ipynb`)
+- **Question:** does a simple similarity cache confuse opposite prompts?
+- **Result:** contradictory prompt pairs scored **`0.930` to `0.998`** cosine similarity with a bi-encoder (`all-MiniLM-L6-v2`), and the single-stage cache had an **`83.3%` poisoning rate** at a standard threshold ($\tau = 0.85$).
+- **Takeaway:** similarity alone isn't safe for prompts like these, so a second checking step is needed. This was a small hand-written test set.
 
-### Lab 2: Deterministic Oracle Benchmarking (`notebooks/02_oracle_data_gen.ipynb`)
-- Built a 600-sample balanced dataset across 5 difficulty domains (`factual_qa`, `text_formatting`, `code_engineering`, `json_schema`, `math_logic`).
-- Modeled deterministic failure triggers (schema nesting depth $\ge 2$, concurrency race conditions, multi-constraint arithmetic).
+### Lab 2: A rule-based benchmark (`notebooks/02_oracle_data_gen.ipynb`)
+- **Question:** can I build test data where I know exactly why a model fails?
+- **Result:** a balanced set of 600 samples across 5 areas (`factual_qa`, `text_formatting`, `code_engineering`, `json_schema`, `math_logic`).
+- **Takeaway:** failures follow fixed triggers (schema nesting depth $\ge 2$, concurrency race conditions, multi-step arithmetic).
 
-### Lab 3: Feature Engineering & Platt Calibration (`notebooks/03_train_and_calibrate.ipynb`)
-- Combined 384 dense embeddings with 12 structural signals into a 396-dim hybrid representation.
-- Proved that structural signals like `multi_constraint_count` and `char_length` exert **$10\times$ to $20\times$ higher odds leverage** ($e^w$) on failure prediction than individual semantic embedding dimensions.
-- Trained an $L_2$ Logistic Regression classifier with 5-fold cross-validation and Platt Scaling, achieving a **Brier calibration loss $< 0.05$** and sub-10ms routing overhead.
+### Lab 3: Features and calibration (`notebooks/03_train_and_calibrate.ipynb`)
+- **Question:** which clues predict failure, and are the router's probabilities trustworthy?
+- **Result:** I combined 384 embedding features with 12 structural ones (396 in total). Structural clues such as `multi_constraint_count` and `char_length` had **$10\times$ to $20\times$ higher odds leverage** ($e^w$) on failure than single embedding features.
+- **Result:** Logistic Regression with 5-fold cross-validation and Platt Scaling reached a **Brier score below 0.05** (lower is better calibrated), with under 10ms routing overhead.
+- **Takeaway:** on this data, simple structural clues mattered a lot. The data follows fixed rules, which makes it easy to learn.
 
 ---
 
-## 4. The Prototype Pareto Frontier
+## 4. Cost vs Accuracy (the Pareto Curve)
 
-Sweeping the routing threshold $\tau$ on our **synthetic** prototype benchmark (deterministic failure rules, so 100% accuracy here reflects the rules being learnable, not real-world performance) produced this efficiency curve:
+A *Pareto curve* shows the best trade-offs between two goals, here cost and accuracy. I tried different routing thresholds $\tau$ on the **synthetic** benchmark. The failure rules are fixed, so 100% accuracy means the rules can be learned, not that real-world accuracy would be 100%.
 
 | Threshold ($\tau$) | Route to Small (%) | Route to Frontier (%) | System Accuracy (%) | Retained Accuracy (%) | Total Cost ($) | Cost Savings (%) |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -109,7 +108,7 @@ practice/
 
 ---
 
-## 6. How to Run the Prototype
+## 6. How to Run It
 
 ### 1. Run the Jupyter Notebooks:
 Open `practice/notebooks/` in your editor, connect to `.venv`, and step through Labs 1, 2, and 3.
@@ -134,5 +133,5 @@ curl -s http://localhost:8000/metrics | python3 -m json.tool
 
 ---
 
-> **Looking for the Production System?**  
-> See the root [`README.md`](../README.md) for the Phase 2 system, being built on **RouterBench**, **OpenRouter live models**, and **DeBERTa NLI cross-encoders**.
+> **Looking for the real-data results?**  
+> See the [main README](../README.md). Phase 2 tests certified routing on **RouterBench** and runs a small pilot on free current models. The live gateway and semantic cache were not built there.
